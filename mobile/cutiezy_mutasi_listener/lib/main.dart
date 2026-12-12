@@ -145,6 +145,26 @@ class _ListenerHomePageState extends State<ListenerHomePage>
   }
 
   Future<void> _openNotificationSettings() async {
+    final consent = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Izin akses notifikasi'),
+        content: const Text(
+          'Jika Anda melanjutkan, Android akan membuka pengaturan izin. Setelah Anda mengaktifkannya, Cutiezy Listener dapat membaca notifikasi dari aplikasi yang Anda pilih saat ada permintaan cek aktif. Teks notifikasi diproses di HP; hanya nominal yang cocok dan metadata minimum dikirim ke server. Anda tetap dapat membatalkan atau menolak izin di pengaturan Android.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Lanjut ke pengaturan'),
+          ),
+        ],
+      ),
+    );
+    if (consent != true || !mounted) return;
     await native.invokeMethod('openNotificationSettings');
     await Future<void>.delayed(const Duration(milliseconds: 500));
     await _refreshPermission();
@@ -190,8 +210,7 @@ class _ListenerHomePageState extends State<ListenerHomePage>
       return;
     }
     if (!notificationAccess) {
-      setState(() => message = 'Aktifkan akses notifikasi Android sebelum memulai.');
-      await _openNotificationSettings();
+      setState(() => message = 'Izin belum diberikan. Tinjau penjelasan lalu tekan tombol izin jika Anda setuju.');
       return;
     }
     setState(() {
@@ -408,11 +427,11 @@ class _ListenerHomePageState extends State<ListenerHomePage>
                 title: '3. Izinkan akses notifikasi',
                 body: notificationAccess
                     ? 'Akses Android sudah aktif untuk Cutiezy Listener.'
-                    : 'Android meminta izin ini agar listener dapat membaca notifikasi aplikasi yang Anda pilih.',
+                    : 'Izin tidak dibuka otomatis saat login. Tinjau penjelasan terlebih dahulu; pengaturan Android hanya dibuka jika Anda menekan tombol lanjut.',
                 child: OutlinedButton.icon(
                   onPressed: _openNotificationSettings,
                   icon: Icon(notificationAccess ? Icons.check_circle : Icons.notifications_active),
-                  label: Text(notificationAccess ? 'Izin notifikasi aktif' : 'Buka pengaturan izin'),
+                  label: Text(notificationAccess ? 'Izin notifikasi aktif' : 'Tinjau izin notifikasi'),
                 ),
               ),
               const SizedBox(height: 12),

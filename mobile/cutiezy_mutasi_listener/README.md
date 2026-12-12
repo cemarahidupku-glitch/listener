@@ -10,7 +10,7 @@ Push this folder and `.github/workflows/android-listener-apk.yml` to the reposit
 
 1. Install the APK on the Android phone that receives bank/e-wallet notifications.
 2. Tap **Hubungkan melalui browser**, sign in to Cutiezy, and tap the `cutiezy://auth` handoff button.
-3. Select the installed bank/e-wallet app and grant **Notification access** to Cutiezy Listener.
+3. Select the installed bank/e-wallet app. Notification access is not opened at installation or login; the app first shows a consent explanation, and Android Settings opens only after the user chooses to continue and grant the access.
 4. Start a check with the exact incoming amount. The phone must remain on with internet access and the selected app must post a readable incoming-payment notification.
 
 The app does not request the phone unlock PIN, bank PIN, OTP, or password. The user unlocks the device manually if Android hides notification content on the lock screen. The user token is encrypted using an AES key held in Android Keystore. Notification text is parsed on-device and is not sent to the server; only a matching amount, source package, timestamp, and opaque deduplication hash are sent.
