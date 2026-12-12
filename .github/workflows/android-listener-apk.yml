@@ -1,0 +1,69 @@
+name: Build Android Listener APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'mobile/cutiezy_mutasi_listener/**'
+      - '.github/workflows/android-listener-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android Gradle project
+        run: flutter create --platforms=android --org id.cutiezy --project-name cutiezy_listener --no-pub "$RUNNER_TEMP/cutiezy_listener_build"
+
+      - name: Add Flutter and Android sources
+        env:
+          BUILD_DIR: ${{ runner.temp }}/cutiezy_listener_build
+        run: |
+          cp mobile/cutiezy_mutasi_listener/pubspec.yaml "$BUILD_DIR/pubspec.yaml"
+          rm -rf "$BUILD_DIR/lib"
+          cp -R mobile/cutiezy_mutasi_listener/lib "$BUILD_DIR/lib"
+          cp mobile/cutiezy_mutasi_listener/android/app/src/main/AndroidManifest.xml "$BUILD_DIR/android/app/src/main/AndroidManifest.xml"
+          mkdir -p "$BUILD_DIR/android/app/src/main/kotlin/id/cutiezy/cutiezy_listener"
+          cp mobile/cutiezy_mutasi_listener/android/app/src/main/kotlin/id/cutiezy/cutiezy_listener/*.kt "$BUILD_DIR/android/app/src/main/kotlin/id/cutiezy/cutiezy_listener/"
+          python3 - "$BUILD_DIR/android/app/build.gradle.kts" <<'PY'
+          import pathlib
+          import sys
+          path = pathlib.Path(sys.argv[1])
+          text = path.read_text()
+          marker = 'minSdk = flutter.minSdkVersion'
+          if marker not in text:
+              raise SystemExit('Flutter Android Gradle template changed; update the minimum SDK step.')
+          text = text.replace(marker, 'minSdk = 23')
+          path.write_text(text)
+          PY
+
+      - name: Build release APK
+        working-directory: ${{ runner.temp }}/cutiezy_listener_build
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cutiezy-listener-apk
+          path: ${{ runner.temp }}/cutiezy_listener_build/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
