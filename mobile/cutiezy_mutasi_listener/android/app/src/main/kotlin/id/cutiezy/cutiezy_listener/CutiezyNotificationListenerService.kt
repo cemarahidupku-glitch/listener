@@ -22,7 +22,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
 
-private data class PendingMatch(val amount: Long, val packageName: String)
+private data class ActiveListenerRequest(val id: Long, val packageName: String)
 
 class CutiezyNotificationListenerService : NotificationListenerService() {
     companion object {
@@ -31,9 +31,10 @@ class CutiezyNotificationListenerService : NotificationListenerService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
-    @Volatile private var pendingMatches: List<PendingMatch> = emptyList()
+    @Volatile private var activeRequests: List<ActiveListenerRequest> = emptyList()
     @Volatile private var lastHeartbeatAt = 0L
     private var pollingStarted = false
+    private var receiverRegistered = false
 
     private val pollTask = object : Runnable {
         override fun run() {
@@ -56,6 +57,7 @@ class CutiezyNotificationListenerService : NotificationListenerService() {
             @Suppress("DEPRECATION")
             registerReceiver(configReceiver, filter)
         }
+        receiverRegistered = true
     }
 
     override fun onListenerConnected() {
@@ -69,12 +71,13 @@ class CutiezyNotificationListenerService : NotificationListenerService() {
     override fun onListenerDisconnected() {
         pollingStarted = false
         mainHandler.removeCallbacks(pollTask)
+        activeRequests = emptyList()
         super.onListenerDisconnected()
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(pollTask)
-        unregisterReceiver(configReceiver)
+        if (receiverRegistered) unregisterReceiver(configReceiver)
         io.shutdown()
         super.onDestroy()
     }
@@ -83,50 +86,49 @@ class CutiezyNotificationListenerService : NotificationListenerService() {
         val config = ListenerSecureStore.read(this)
         if (config["enabled"] != true) return
         val selectedPackage = config["package_name"] as? String ?: return
-        // Check the chosen source before reading any notification content.
+        // Package and active-request checks happen before notification extras are read.
         if (sbn.packageName != selectedPackage) return
-        if (pendingMatches.none { it.packageName == selectedPackage }) return
-        val text = notificationText(sbn.notification) ?: return
-        if (!isIncomingCredit(text)) return
-        val amounts = parseRupiahAmounts(text)
-        val matchedAmounts = pendingMatches
-            .asSequence()
-            .filter { it.packageName == selectedPackage && it.amount in amounts }
-            .map { it.amount }
-            .distinct()
-            .toList()
-        if (matchedAmounts.isEmpty()) return
-
+        val cachedRequest = activeRequests.firstOrNull { it.packageName == selectedPackage } ?: return
         val deviceId = config["device_id"] as? String ?: return
         val token = config["token"] as? String ?: return
         val base = config["api_base"] as? String ?: "https://api.cutiezy.id"
-        matchedAmounts.forEach { amount ->
-            val hashSource = "${sbn.packageName}|${sbn.key}|${sbn.postTime}|$amount"
-            val eventId = sha256(hashSource)
-            io.execute {
-                postJson(
-                    "$base/api/app/listener/event",
-                    token,
-                    JSONObject()
-                        .put("device_id", deviceId)
-                        .put("package_name", selectedPackage)
-                        .put("event_id", eventId)
-                        .put("amount", amount)
-                        .put("direction", "credit")
-                        .put("occurred_at", isoTimestamp(sbn.postTime)),
-                )
-            }
+
+        io.execute {
+            // The local list can be stale after the user cancels on the web. Confirm with
+            // the server before opening the notification text or sending any content.
+            val status = getJson("$base/api/app/listener/status?device_id=$deviceId", token) ?: return@execute
+            val rows = status.optJSONArray("requests") ?: JSONArray()
+            val activeRequest = (0 until rows.length())
+                .mapNotNull { rows.optJSONObject(it) }
+                .firstOrNull { it.optLong("id") == cachedRequest.id && it.optString("status") == "pending" }
+                ?: return@execute
+            val text = notificationText(sbn.notification) ?: return@execute
+            if (looksLikeSecurityCode(text)) return@execute
+
+            val eventKey = "${sbn.packageName}|${sbn.key}|${sbn.postTime}|${sha256(text)}"
+            postJson(
+                "$base/api/app/listener/event",
+                token,
+                JSONObject()
+                    .put("device_id", deviceId)
+                    .put("package_name", selectedPackage)
+                    .put("request_id", activeRequest.optLong("id"))
+                    .put("event_id", sha256(eventKey))
+                    .put("notification_text", text)
+                    .put("occurred_at", isoTimestamp(sbn.postTime)),
+            )
+            refreshFromServer()
         }
     }
 
     private fun refreshFromServer() {
         val config = ListenerSecureStore.read(this)
         if (config["enabled"] != true) {
-            pendingMatches = emptyList()
+            activeRequests = emptyList()
             return
         }
-        val token = config["token"] as? String ?: return
-        val deviceId = config["device_id"] as? String ?: return
+        val token = config["token"] as? String ?: run { activeRequests = emptyList(); return }
+        val deviceId = config["device_id"] as? String ?: run { activeRequests = emptyList(); return }
         val base = config["api_base"] as? String ?: "https://api.cutiezy.id"
         io.execute {
             val now = SystemClock.elapsedRealtime()
@@ -136,15 +138,15 @@ class CutiezyNotificationListenerService : NotificationListenerService() {
             }
             val response = getJson("$base/api/app/listener/status?device_id=$deviceId", token)
             val rows = response?.optJSONArray("requests") ?: JSONArray()
-            val matches = ArrayList<PendingMatch>()
+            val pending = ArrayList<ActiveListenerRequest>()
             for (index in 0 until rows.length()) {
                 val row = rows.optJSONObject(index) ?: continue
                 if (row.optString("status") != "pending") continue
-                val amount = row.optLong("amount", 0L)
+                val id = row.optLong("id", 0L)
                 val packageName = row.optString("package_name")
-                if (amount > 0 && packageName.isNotBlank()) matches.add(PendingMatch(amount, packageName))
+                if (id > 0 && packageName.isNotBlank()) pending.add(ActiveListenerRequest(id, packageName))
             }
-            pendingMatches = matches
+            activeRequests = pending
         }
     }
 
@@ -172,7 +174,7 @@ class CutiezyNotificationListenerService : NotificationListenerService() {
             connection = URL(address).openConnection() as HttpURLConnection
             connection.requestMethod = "POST"
             connection.connectTimeout = 10_000
-            connection.readTimeout = 12_000
+            connection.readTimeout = 45_000
             connection.doOutput = true
             connection.setRequestProperty("X-User-Token", token)
             connection.setRequestProperty("Accept", "application/json")
@@ -198,31 +200,12 @@ class CutiezyNotificationListenerService : NotificationListenerService() {
         extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { line ->
             line?.toString()?.takeIf { it.isNotBlank() }?.let(pieces::add)
         }
-        return pieces.joinToString(" ").take(2_000).takeIf { it.isNotBlank() }
+        return pieces.joinToString(" ").take(3_000).takeIf { it.isNotBlank() }
     }
 
-    private fun isIncomingCredit(text: String): Boolean {
-        val lower = text.lowercase()
-        val positive = listOf("diterima", "masuk", "menerima", "kredit", "credit", "saldo bertambah", "uang bertambah", "transfer masuk", "top up", "top-up", "incoming", "received", "credited")
-            .any(lower::contains)
-        val negative = listOf("keluar", "dibayar", "mengirim", "dikirim", "transfer keluar", "penarikan", "withdraw", "debit", "pembelian", "payment to", "sent", "gagal", "failed", "dibatalkan")
-            .any(lower::contains)
-        return positive && !negative
-    }
-
-    private fun parseRupiahAmounts(text: String): Set<Long> {
-        val amounts = LinkedHashSet<Long>()
-        Regex("(?i)(?:rp\\.?|idr)\\s*([0-9][0-9.,]*)").findAll(text).forEach { match ->
-            var raw = match.groupValues[1]
-            val decimal = Regex("[,.]([0-9]{2})$").find(raw)
-            if (decimal != null) {
-                if (decimal.groupValues[1] != "00") return@forEach
-                raw = raw.dropLast(3)
-            }
-            raw.filter(Char::isDigit).toLongOrNull()?.takeIf { it > 0L }?.let(amounts::add)
-        }
-        return amounts
-    }
+    private fun looksLikeSecurityCode(text: String): Boolean = Regex(
+        "(?i)\\b(?:otp|one[ -]?time password|verification code|kode verifikasi|kode otp|pin|password|kata sandi|login code)\\b",
+    ).containsMatchIn(text)
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8))

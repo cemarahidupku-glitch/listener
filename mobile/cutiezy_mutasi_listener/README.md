@@ -10,10 +10,13 @@ Push this folder and `.github/workflows/android-listener-apk.yml` to the reposit
 
 1. Install the APK on the Android phone that receives bank/e-wallet notifications.
 2. Tap **Hubungkan melalui browser**, sign in to Cutiezy, and tap the `cutiezy://auth` handoff button.
-3. Select the installed bank/e-wallet app. Notification access is not opened at installation or login; the app first shows a consent explanation, and Android Settings opens only after the user chooses to continue and grant the access.
-4. Start a check with the exact incoming amount. The phone must remain on with internet access and the selected app must post a readable incoming-payment notification.
+3. Select the installed bank/e-wallet app. Notification access is not opened at installation or login. The app explains the access first and opens Android Settings only after the user chooses to continue.
+4. Tap **Siapkan perangkat**. This registers the phone; it does not start a mutasi request or read notification content.
+5. On the website, open **Mutasi → Listener Mutasi**, choose the saved mutasi account, and tap **Mulai tes mutasi**. A member API can also create a request. After the request is active, send a small incoming test transfer.
 
-The app does not request the phone unlock PIN, bank PIN, OTP, or password. The user unlocks the device manually if Android hides notification content on the lock screen. The user token is encrypted using an AES key held in Android Keystore. Notification text is parsed on-device and is not sent to the server; only a matching amount, source package, timestamp, and opaque deduplication hash are sent.
+The app checks the server for a live request before reading notification content. It checks again immediately before reading each notification, and only monitors the selected app. During an active request, notification text is sent over HTTPS to Cutiezy for AI parsing; raw text is not stored. OTP/security-code notifications are filtered. Only a successfully parsed incoming transaction is saved in the existing mutasi system. The request expires after 30 minutes or ends when a transaction is recorded.
+
+The app does not request the phone unlock PIN, bank PIN, OTP, or password. The user unlocks the device manually if Android hides notification content on the lock screen. The user token is encrypted using an AES key held in Android Keystore.
 
 ## Server watchdog
 

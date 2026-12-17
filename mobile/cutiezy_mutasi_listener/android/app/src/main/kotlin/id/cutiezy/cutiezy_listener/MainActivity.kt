@@ -33,6 +33,11 @@ class MainActivity : FlutterActivity() {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/connect")))
                         result.success(null)
                     }
+                    "openListenerPage" -> {
+                        val base = (call.arguments as? String ?: "https://api.cutiezy.id").trimEnd('/')
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/mutasi/listener")))
+                        result.success(null)
+                    }
                     "hasNotificationAccess" -> {
                         val component = ComponentName(this, CutiezyNotificationListenerService::class.java).flattenToString()
                         val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")

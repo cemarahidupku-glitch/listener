@@ -36,8 +36,6 @@ class ListenerHomePage extends StatefulWidget {
 
 class _ListenerHomePageState extends State<ListenerHomePage>
     with WidgetsBindingObserver {
-  final amountController = TextEditingController();
-  final amountFocus = FocusNode();
   List<Map<String, String>> apps = [];
   String? token;
   String? deviceId;
@@ -46,7 +44,6 @@ class _ListenerHomePageState extends State<ListenerHomePage>
   String message = 'Hubungkan akun Cutiezy untuk mulai.';
   int? activeRequestId;
   String? requestStatus;
-  DateTime? requestExpiry;
   bool notificationAccess = false;
   bool busy = false;
   bool listenerEnabled = false;
@@ -104,9 +101,7 @@ class _ListenerHomePageState extends State<ListenerHomePage>
   Future<void> _handleLink(String link) async {
     final uri = Uri.tryParse(link);
     final newToken = uri?.queryParameters['user_token'];
-    if (uri?.scheme != 'cutiezy' || uri?.host != 'auth' || newToken == null || newToken.isEmpty) {
-      return;
-    }
+    if (uri?.scheme != 'cutiezy' || uri?.host != 'auth' || newToken == null || newToken.isEmpty) return;
     final current = await native.invokeMapMethod<String, dynamic>('getConfig') ?? {};
     final resolvedDeviceId = current['device_id'] as String? ?? _newDeviceId();
     await native.invokeMethod('saveConfig', {
@@ -121,7 +116,7 @@ class _ListenerHomePageState extends State<ListenerHomePage>
     setState(() {
       token = newToken;
       deviceId = resolvedDeviceId;
-      message = 'Akun terhubung. Pilih aplikasi sumber notifikasi.';
+      message = 'Akun terhubung. Pilih aplikasi bank/e-wallet yang akan dipantau.';
     });
   }
 
@@ -144,23 +139,21 @@ class _ListenerHomePageState extends State<ListenerHomePage>
     if (mounted) setState(() => message = 'Login di browser HP, lalu tekan “Buka Aplikasi Cutiezy”.');
   }
 
+  Future<void> _openListenerPage() async {
+    await native.invokeMethod('openListenerPage', apiBase);
+  }
+
   Future<void> _openNotificationSettings() async {
     final consent = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Izin akses notifikasi'),
         content: const Text(
-          'Jika Anda melanjutkan, Android akan membuka pengaturan izin. Setelah Anda mengaktifkannya, Cutiezy Listener dapat membaca notifikasi dari aplikasi yang Anda pilih saat ada permintaan cek aktif. Teks notifikasi diproses di HP; hanya nominal yang cocok dan metadata minimum dikirim ke server. Anda tetap dapat membatalkan atau menolak izin di pengaturan Android.',
+          'Jika Anda melanjutkan, Android akan membuka pengaturan izin. Setelah Anda mengaktifkannya dan menyiapkan listener, aplikasi hanya memeriksa notifikasi dari aplikasi yang dipilih ketika ada permintaan aktif dari web atau API. Saat itu, teks notifikasi transaksi dikirim melalui HTTPS ke server Cutiezy lalu diteruskan sementara ke layanan AI yang diatur admin; Cutiezy tidak menyimpan teks mentah. Kode OTP dan notifikasi keamanan disaring. Anda tetap dapat menolak atau mencabut izin dari pengaturan Android.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Lanjut ke pengaturan'),
-          ),
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('Batal')),
+          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('Lanjut ke pengaturan')),
         ],
       ),
     );
@@ -186,7 +179,7 @@ class _ListenerHomePageState extends State<ListenerHomePage>
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(body));
       }
-      final response = await request.close().timeout(const Duration(seconds: 18));
+      final response = await request.close().timeout(const Duration(seconds: 40));
       final text = await response.transform(utf8.decoder).join();
       final data = jsonDecode(text);
       if (data is! Map<String, dynamic>) throw Exception('Respons server tidak valid.');
@@ -199,27 +192,22 @@ class _ListenerHomePageState extends State<ListenerHomePage>
     }
   }
 
-  Future<void> _startRequest() async {
-    final amount = int.tryParse(amountController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-    if (amount < 1 || amount > 50000000) {
-      setState(() => message = 'Masukkan nominal antara Rp1 dan Rp50.000.000.');
-      return;
-    }
+  /// This only registers the device. It does not create a mutation request.
+  Future<void> _prepareListener() async {
     if (selectedPackage == null || selectedPackage!.isEmpty) {
       setState(() => message = 'Pilih aplikasi bank atau e-wallet dahulu.');
       return;
     }
     if (!notificationAccess) {
-      setState(() => message = 'Izin belum diberikan. Tinjau penjelasan lalu tekan tombol izin jika Anda setuju.');
+      setState(() => message = 'Aktifkan izin Android sendiri setelah membaca penjelasannya.');
       return;
     }
     setState(() {
       busy = true;
-      message = 'Mengaktifkan listener dan membuat permintaan…';
+      message = 'Menyiapkan perangkat untuk permintaan dari web…';
     });
     try {
       final id = deviceId ?? _newDeviceId();
-      final appName = selectedName ?? selectedPackage!;
       await native.invokeMethod('saveConfig', {
         'token': token,
         'api_base': apiBase,
@@ -234,27 +222,16 @@ class _ListenerHomePageState extends State<ListenerHomePage>
         'package_name': selectedPackage,
         'enabled': true,
       });
-      final created = await _api('/api/app/listener/request', method: 'POST', body: {
-        'device_id': id,
-        'package_name': selectedPackage,
-        'amount': amount,
-      });
-      try {
-        await native.invokeMethod('refreshListener');
-      } catch (_) {}
+      try { await native.invokeMethod('refreshListener'); } catch (_) {}
       if (!mounted) return;
       setState(() {
         deviceId = id;
-        activeRequestId = created['id'] as int?;
-        requestStatus = 'pending';
-        requestExpiry = DateTime.now().add(Duration(seconds: created['expires_in'] as int? ?? 1800));
         listenerEnabled = true;
-        message = 'Sedang menunggu notifikasi masuk dari $appName.';
+        message = 'Perangkat siap. Buka halaman web, pilih akun mutasi, lalu mulai tes. Tanpa permintaan aktif, isi notifikasi tidak diperiksa.';
       });
       _startPolling();
-      amountFocus.unfocus();
     } catch (error) {
-      if (mounted) setState(() => message = 'Gagal memulai: $error');
+      if (mounted) setState(() => message = 'Gagal menyiapkan perangkat: $error');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -267,34 +244,34 @@ class _ListenerHomePageState extends State<ListenerHomePage>
   }
 
   Future<void> _poll() async {
-    if (token == null || deviceId == null || !listenerEnabled) return;
-    if (pollInFlight) return;
+    if (token == null || deviceId == null || !listenerEnabled || pollInFlight) return;
     pollInFlight = true;
     try {
       final result = await _api('/api/app/listener/status?device_id=${Uri.encodeQueryComponent(deviceId!)}');
       final device = result['device'] as Map<String, dynamic>?;
       final requests = (result['requests'] as List<dynamic>? ?? []).whereType<Map<String, dynamic>>();
-      final current = requests.where((row) => row['id'] == activeRequestId).firstOrNull ??
-          (activeRequestId == null ? requests.firstOrNull : null);
+      final current = requests.where((row) => row['status'] == 'pending' || row['status'] == 'processing').firstOrNull ??
+          requests.where((row) => row['id'] == activeRequestId).firstOrNull;
       if (!mounted) return;
       setState(() {
-        if (device != null && device['online'] == true) {
-          message = current?['status'] == 'matched'
-              ? 'Nominal cocok. Buka Telegram untuk melihat pemberitahuan.'
-              : 'Listener aktif · menunggu notifikasi masuk.';
-        } else if (device != null) {
-          message = 'Listener belum mengirim sinyal. Periksa koneksi dan izin notifikasi.';
-        }
         if (current != null) {
-          activeRequestId ??= current['id'] as int?;
+          activeRequestId = current['id'] as int?;
           requestStatus = '${current['status']}';
-          if (current['status'] == 'matched') {
-            message = 'Nominal cocok. Buka Telegram untuk melihat pemberitahuan.';
+          if (requestStatus == 'processing') {
+            message = 'AI sedang membaca notifikasi dari permintaan aktif.';
+          } else {
+            message = 'Permintaan tes aktif untuk ${current['account_name'] ?? 'akun pilihan'}. Setelah permintaan aktif, notifikasi aplikasi sumber dapat dibaca.';
           }
-        } else if (activeRequestId != null && requestStatus == 'pending' &&
-            requestExpiry != null && DateTime.now().isAfter(requestExpiry!)) {
-          requestStatus = 'expired';
-          message = 'Waktu tunggu habis. Buat permintaan baru jika perlu.';
+        } else if (device != null && device['online'] == true) {
+          activeRequestId = null;
+          requestStatus = null;
+          message = 'Perangkat siap menunggu permintaan web. Isi notifikasi tidak diperiksa saat menunggu.';
+        } else {
+          message = 'Listener belum mengirim sinyal. Periksa koneksi dan izin notifikasi Android.';
+        }
+        if (requests.any((row) => row['id'] == activeRequestId && row['status'] == 'matched')) {
+          requestStatus = 'matched';
+          message = 'Transaksi berhasil dibaca AI dan dimasukkan ke mutasi.';
         }
       });
     } catch (_) {
@@ -307,7 +284,7 @@ class _ListenerHomePageState extends State<ListenerHomePage>
   Future<void> _stopListener() async {
     setState(() => busy = true);
     try {
-      if (activeRequestId != null && requestStatus == 'pending') {
+      if (activeRequestId != null && (requestStatus == 'pending' || requestStatus == 'processing')) {
         await _api('/api/app/listener/cancel', method: 'POST', body: {'id': activeRequestId});
       }
       await _api('/api/app/listener/device', method: 'POST', body: {
@@ -329,7 +306,8 @@ class _ListenerHomePageState extends State<ListenerHomePage>
         setState(() {
           listenerEnabled = false;
           requestStatus = 'cancelled';
-          message = 'Listener dihentikan.';
+          activeRequestId = null;
+          message = 'Listener dihentikan. APK tidak membaca isi notifikasi.';
         });
       }
     } catch (error) {
@@ -351,8 +329,6 @@ class _ListenerHomePageState extends State<ListenerHomePage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     pollTimer?.cancel();
-    amountController.dispose();
-    amountFocus.dispose();
     super.dispose();
   }
 
@@ -361,33 +337,27 @@ class _ListenerHomePageState extends State<ListenerHomePage>
     final linked = token != null && token!.isNotEmpty;
     final hasSelectedApp = apps.any((app) => app['package_name'] == selectedPackage);
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Cutiezy Listener', style: TextStyle(fontWeight: FontWeight.w800)),
-        backgroundColor: Colors.white,
-      ),
+      appBar: AppBar(title: const Text('Cutiezy Listener', style: TextStyle(fontWeight: FontWeight.w800)), backgroundColor: Colors.white),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(18),
           children: [
             Container(
               padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: const Color(0xff111827),
-                borderRadius: BorderRadius.circular(24),
-              ),
+              decoration: BoxDecoration(color: const Color(0xff111827), borderRadius: BorderRadius.circular(24)),
               child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('CEK MUTASI ANDROID', style: TextStyle(color: Color(0xffa5b4fc), fontWeight: FontWeight.bold, letterSpacing: 1.2)),
                 SizedBox(height: 10),
-                Text('Cocokkan uang masuk dari notifikasi', style: TextStyle(color: Colors.white, fontSize: 22, height: 1.2, fontWeight: FontWeight.w800)),
+                Text('Baca mutasi hanya saat diminta', style: TextStyle(color: Colors.white, fontSize: 22, height: 1.2, fontWeight: FontWeight.w800)),
                 SizedBox(height: 8),
-                Text('Pilih aplikasi, masukkan nominal, lalu biarkan HP menerima notifikasinya.', style: TextStyle(color: Color(0xffcbd5e1), height: 1.5)),
+                Text('Pilih aplikasi sumber di HP. Pilih akun mutasi dan mulai tes dari halaman web.', style: TextStyle(color: Color(0xffcbd5e1), height: 1.5)),
               ]),
             ),
             const SizedBox(height: 14),
             _sectionCard(
-              title: 'Lebih hemat, tetapi bergantung pada notifikasi',
-              body: 'Metode ini mencocokkan notifikasi dari aplikasi bank/e-wallet di HP, jadi tidak melakukan pengecekan berulang ke provider. Kalau aplikasi sumber tidak mengirim notifikasi transaksi, notifikasi dimatikan, atau nominal disembunyikan, transaksi tidak terdeteksi.',
-              child: const Text('Pastikan notifikasi transaksi untuk aplikasi pilihan aktif di pengaturan Android.', style: TextStyle(color: Color(0xff475569), height: 1.5)),
+              title: 'Cara kerja',
+              body: 'Perangkat hanya didaftarkan di sini. Permintaan dibuat dari web atau API. Tanpa permintaan aktif, APK tidak membuka isi notifikasi. Saat permintaan aktif, teks notifikasi dikirim melalui HTTPS ke AI yang diatur admin, lalu hasil transaksi masuk ke mutasi.',
+              child: const Text('Cara ini lebih hemat karena tidak melakukan inquiry mutasi berkala, tetapi hanya berjalan jika aplikasi sumber mengirim notifikasi transaksi.', style: TextStyle(color: Color(0xff475569), height: 1.5)),
             ),
             const SizedBox(height: 14),
             _statusCard(linked),
@@ -395,25 +365,18 @@ class _ListenerHomePageState extends State<ListenerHomePage>
             if (!linked)
               _sectionCard(
                 title: '1. Hubungkan akun Cutiezy',
-                body: 'Login di situs Cutiezy. Token sambungan disimpan terenkripsi di HP.',
-                child: FilledButton.icon(
-                  onPressed: busy ? null : _connect,
-                  icon: const Icon(Icons.link),
-                  label: const Text('Hubungkan melalui browser'),
-                ),
+                body: 'Login di situs Cutiezy. Izin notifikasi tidak dibuka otomatis saat login.',
+                child: FilledButton.icon(onPressed: busy ? null : _connect, icon: const Icon(Icons.link), label: const Text('Hubungkan melalui browser')),
               )
             else ...[
               _sectionCard(
-                title: '2. Pilih sumber notifikasi',
-                body: 'Pilih aplikasi bank/e-wallet yang mengirim pemberitahuan transaksi.',
+                title: '2. Pilih aplikasi notifikasi',
+                body: 'Pilih aplikasi bank/e-wallet yang sesuai dengan akun yang nantinya dipilih di web.',
                 child: DropdownButtonFormField<String>(
                   value: hasSelectedApp ? selectedPackage : null,
                   isExpanded: true,
                   decoration: const InputDecoration(border: OutlineInputBorder(), labelText: 'Aplikasi di HP'),
-                  items: apps.map((app) => DropdownMenuItem(
-                    value: app['package_name'],
-                    child: Text(app['label']!, overflow: TextOverflow.ellipsis),
-                  )).toList(),
+                  items: apps.map((app) => DropdownMenuItem(value: app['package_name'], child: Text(app['label']!, overflow: TextOverflow.ellipsis))).toList(),
                   onChanged: listenerEnabled ? null : (value) {
                     setState(() {
                       selectedPackage = value;
@@ -424,50 +387,37 @@ class _ListenerHomePageState extends State<ListenerHomePage>
               ),
               const SizedBox(height: 12),
               _sectionCard(
-                title: '3. Izinkan akses notifikasi',
-                body: notificationAccess
-                    ? 'Akses Android sudah aktif untuk Cutiezy Listener.'
-                    : 'Izin tidak dibuka otomatis saat login. Tinjau penjelasan terlebih dahulu; pengaturan Android hanya dibuka jika Anda menekan tombol lanjut.',
+                title: '3. Aktifkan izin Android sendiri',
+                body: notificationAccess ? 'Izin akses notifikasi sudah aktif.' : 'Pengaturan Android hanya dibuka setelah Anda meninjau keterangan dan menekan tombol lanjut.',
                 child: OutlinedButton.icon(
-                  onPressed: _openNotificationSettings,
+                  onPressed: busy ? null : _openNotificationSettings,
                   icon: Icon(notificationAccess ? Icons.check_circle : Icons.notifications_active),
-                  label: Text(notificationAccess ? 'Izin notifikasi aktif' : 'Tinjau izin notifikasi'),
+                  label: Text(notificationAccess ? 'Tinjau izin notifikasi' : 'Baca keterangan dan pilih izin'),
                 ),
               ),
               const SizedBox(height: 12),
               _sectionCard(
-                title: '4. Minta pengecekan',
-                body: 'Masukkan nominal persis. Permintaan menunggu maksimal 30 menit.',
-                child: Column(children: [
-                  TextField(
-                    controller: amountController,
-                    focusNode: amountFocus,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    enabled: !listenerEnabled,
-                    decoration: const InputDecoration(prefixText: 'Rp ', labelText: 'Nominal transaksi', border: OutlineInputBorder(), hintText: 'contoh: 50000'),
-                  ),
-                  const SizedBox(height: 12),
+                title: '4. Siapkan untuk permintaan web',
+                body: listenerEnabled ? 'Perangkat terdaftar. Buka halaman web untuk memilih akun dan mulai tes.' : 'Tombol ini hanya mendaftarkan perangkat. Tombol ini tidak memulai pembacaan mutasi.',
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                   if (listenerEnabled)
-                    SizedBox(width: double.infinity, child: OutlinedButton.icon(
-                      onPressed: busy ? null : _stopListener,
-                      icon: const Icon(Icons.stop_circle_outlined),
-                      label: Text(requestStatus == 'matched' ? 'Matikan listener' : 'Hentikan listener'),
-                    ))
+                    OutlinedButton.icon(onPressed: busy ? null : _stopListener, icon: const Icon(Icons.stop_circle_outlined), label: const Text('Hentikan listener'))
                   else
-                    SizedBox(width: double.infinity, child: FilledButton.icon(
-                      onPressed: busy || !notificationAccess ? null : _startRequest,
-                      icon: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.search),
-                      label: Text(busy ? 'Memproses…' : 'Mulai cek mutasi'),
-                    )),
+                    FilledButton.icon(
+                      onPressed: busy || !notificationAccess || selectedPackage == null ? null : _prepareListener,
+                      icon: busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.phonelink_setup),
+                      label: Text(busy ? 'Menyiapkan…' : 'Siapkan perangkat'),
+                    ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(onPressed: busy ? null : _openListenerPage, icon: const Icon(Icons.open_in_browser), label: const Text('Buka halaman pilih akun dan tes')),
                 ]),
               ),
             ],
             const SizedBox(height: 14),
             _sectionCard(
               title: 'Privasi dan keamanan',
-              body: 'PIN layar, PIN bank, OTP, dan kata sandi tidak pernah diminta. Notifikasi diperiksa lokal di HP; hanya nominal yang cocok dengan permintaan aktif dikirim ke server. Notifikasi Telegram memberi tahu saat cocok atau listener offline.',
-              child: const Text('Jika Android menyembunyikan isi notifikasi saat layar terkunci, buka kunci HP secara manual. Tidak perlu mengganti jenis kunci layar.', style: TextStyle(color: Color(0xff475569), height: 1.5)),
+              body: 'Tidak meminta PIN layar, PIN bank, kata sandi, atau OTP. Isi notifikasi hanya dikirim selama permintaan aktif; Cutiezy tidak menyimpan teks mentah. Anda dapat menghentikan listener atau mencabut izin Android kapan saja.',
+              child: const Text('Jika Android menyembunyikan isi notifikasi saat layar terkunci, buka kunci HP sendiri. APK tidak membuka aplikasi bank/e-wallet dan tidak meminta kredensial.', style: TextStyle(color: Color(0xff475569), height: 1.5)),
             ),
           ],
         ),
@@ -477,16 +427,12 @@ class _ListenerHomePageState extends State<ListenerHomePage>
 
   Widget _statusCard(bool linked) => Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: const Color(0xffe2e8f0)),
-          borderRadius: BorderRadius.circular(18),
-        ),
+        decoration: BoxDecoration(color: Colors.white, border: Border.all(color: const Color(0xffe2e8f0)), borderRadius: BorderRadius.circular(18)),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Icon(listenerEnabled ? Icons.sensors : (linked ? Icons.verified_user_outlined : Icons.info_outline), color: listenerEnabled ? Colors.green : const Color(0xff4f46e5)),
           const SizedBox(width: 10),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(listenerEnabled ? 'Listener aktif' : (linked ? 'Akun terhubung' : 'Belum terhubung'), style: const TextStyle(fontWeight: FontWeight.w800)),
+            Text(listenerEnabled ? 'Perangkat siap' : (linked ? 'Akun terhubung' : 'Belum terhubung'), style: const TextStyle(fontWeight: FontWeight.w800)),
             const SizedBox(height: 4),
             Text(message, style: const TextStyle(color: Color(0xff64748b), height: 1.4)),
           ])),
@@ -499,13 +445,9 @@ class _ListenerHomePageState extends State<ListenerHomePage>
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(title, style: const TextStyle(fontWeight: FontWeight.w800, color: Color(0xff0f172a))),
           const SizedBox(height: 5),
-          Text(body, style: const TextStyle(color: Color(0xff64748b), height: 1.45, fontSize: 13)),
+          Text(body, style: const TextStyle(color: Color(0xff64748b), height: 1.5)),
           const SizedBox(height: 12),
           child,
         ]),
       );
-}
-
-extension FirstOrNullExtension<T> on Iterable<T> {
-  T? get firstOrNull => isEmpty ? null : first;
 }
